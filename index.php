@@ -1,4 +1,6 @@
 <?php
+require __DIR__ . "/vendor/autoload.php";
+
 $path = parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
 
 function out(int $status, $body, string $type = "application/json"): void {
@@ -10,20 +12,17 @@ function out(int $status, $body, string $type = "application/json"): void {
 if ($path === "/healthz") {
     out(200, "ok", "text/plain");
 } elseif ($path === "/smoke") {
-    $host = getenv("DB_HOST");
-    $name = getenv("DB_NAME");
-    if (!$host || !$name) {
-        out(500, ["ok" => false, "error" => "DB_HOST and DB_NAME are not set"]);
+    $url = getenv("REDIS_URL");
+    if (!$url) {
+        out(500, ["ok" => false, "error" => "REDIS_URL is not set"]);
         return;
     }
     try {
-        $db = new PDO("mysql:host=$host;port=" . (getenv("DB_PORT") ?: "3306") . ";dbname=$name;charset=utf8mb4", getenv("DB_USER") ?: "", getenv("DB_PASSWORD") ?: "", [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]);
-        $db->exec("CREATE TABLE IF NOT EXISTS smoke_ping (id INT AUTO_INCREMENT PRIMARY KEY, note VARCHAR(100) NOT NULL)");
-        $db->prepare("INSERT INTO smoke_ping (note) VALUES (?)")->execute(["smoke"]);
-        $id = (int) $db->lastInsertId();
-        $stmt = $db->prepare("SELECT note FROM smoke_ping WHERE id = ?");
-        $stmt->execute([$id]);
-        out(200, ["ok" => $stmt->fetchColumn() === "smoke", "store" => "mysql", "id" => $id]);
+        // redis:// or rediss:// (TLS) with password; Predis parses the URL
+        $redis = new Predis\Client($url, ["parameters" => ["timeout" => 5, "read_write_timeout" => 5]]);
+        $key = "smoke:" . bin2hex(random_bytes(8));
+        $redis->set($key, "smoke", "EX", 60);
+        out(200, ["ok" => $redis->get($key) === "smoke", "store" => "redis", "key" => $key]);
     } catch (Throwable $e) {
         out(500, ["ok" => false, "error" => $e->getMessage()]);
     }
